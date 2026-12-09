@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="in_stream_settings_apply">应用</string>
+    <string name="in_stream_settings_reconnect">应用设置时，串流会短暂断开并重新连接。</string>
+    <string name="in_stream_bitrate_value">%1$.1f Mbps</string>
+</resources>

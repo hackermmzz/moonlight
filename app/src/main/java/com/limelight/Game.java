@@ -28,8 +28,10 @@ import com.limelight.nvstream.input.KeyboardPacket;
 import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.GlPreferences;
+import com.limelight.preferences.InStreamSettingsDialog;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.GameGestures;
+import com.limelight.ui.StreamMenuButton;
 import com.limelight.ui.StreamView;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.ServerHelper;
@@ -40,6 +42,7 @@ import com.limelight.utils.UiHelper;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.PictureInPictureParams;
 import android.app.Service;
 import android.content.ComponentName;
@@ -62,6 +65,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.util.Rational;
 import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
@@ -124,6 +128,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private boolean autoEnterPip = false;
     private boolean surfaceCreated = false;
     private boolean attemptedConnection = false;
+    private boolean recreatingForStreamSettings;
     private int suppressPipRefCount = 0;
     private String pcName;
     private String appName;
@@ -146,6 +151,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private TextView notificationOverlayView;
     private int requestedNotificationOverlayVisibility = View.GONE;
     private TextView performanceOverlayView;
+    private StreamMenuButton streamMenuButton;
+    private AlertDialog streamSettingsDialog;
 
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean reportedCrash;
@@ -271,6 +278,26 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         notificationOverlayView = findViewById(R.id.notificationOverlay);
 
         performanceOverlayView = findViewById(R.id.performanceOverlay);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            FrameLayout.LayoutParams overlayParams =
+                    (FrameLayout.LayoutParams) performanceOverlayView.getLayoutParams();
+            int baseLeftMargin = overlayParams.leftMargin;
+            int baseTopMargin = overlayParams.topMargin;
+            performanceOverlayView.setOnApplyWindowInsetsListener((view, insets) -> {
+                DisplayCutout cutout = insets.getDisplayCutout();
+                int leftMargin = baseLeftMargin + (cutout == null ? 0 : cutout.getSafeInsetLeft());
+                int topMargin = baseTopMargin + (cutout == null ? 0 : cutout.getSafeInsetTop());
+                if (overlayParams.leftMargin != leftMargin || overlayParams.topMargin != topMargin) {
+                    overlayParams.leftMargin = leftMargin;
+                    overlayParams.topMargin = topMargin;
+                    view.setLayoutParams(overlayParams);
+                }
+                return insets;
+            });
+        }
+        streamMenuButton = findViewById(R.id.streamMenuButton);
+        streamMenuButton.setMenuActions(() -> prefConfig.enablePerfOverlay,
+                this::togglePerformanceOverlay, this::showStreamSettings);
 
         inputCaptureProvider = InputCaptureManager.getInputCaptureProvider(this, this);
 
@@ -368,10 +395,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         }
 
-        // Check if the user has enabled performance stats overlay
-        if (prefConfig.enablePerfOverlay) {
-            performanceOverlayView.setVisibility(View.VISIBLE);
-        }
+        updateStreamOverlayVisibility();
 
         decoderRenderer = new MediaCodecDecoderRenderer(
                 this,
@@ -595,7 +619,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     virtualController.hide();
                 }
 
-                performanceOverlayView.setVisibility(View.GONE);
                 notificationOverlayView.setVisibility(View.GONE);
 
                 // Disable sensors while in PiP mode
@@ -613,10 +636,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     virtualController.show();
                 }
 
-                if (prefConfig.enablePerfOverlay) {
-                    performanceOverlayView.setVisibility(View.VISIBLE);
-                }
-
                 notificationOverlayView.setVisibility(requestedNotificationOverlayVisibility);
 
                 // Enable sensors again after exiting PiP
@@ -625,6 +644,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // Update GameManager state to indicate we're out of PiP (gaming, non-interruptible)
                 UiHelper.notifyStreamExitingPiP(this);
             }
+            updateStreamOverlayVisibility();
         }
     }
 
@@ -1078,6 +1098,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onStop() {
         super.onStop();
+        if (streamSettingsDialog != null) {
+            streamSettingsDialog.dismiss();
+        }
 
         SpinnerDialog.closeDialogs(this);
         Dialog.closeDialogs();
@@ -1092,7 +1115,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             displayedFailureDialog = true;
             stopConnection();
 
-            if (prefConfig.enableLatencyToast) {
+            if (prefConfig.enableLatencyToast && !recreatingForStreamSettings) {
                 int averageEndToEndLat = decoderRenderer.getAverageEndToEndLatency();
                 int averageDecoderLat = decoderRenderer.getAverageDecoderLatency();
                 String message = null;
@@ -1144,7 +1167,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         }
 
-        finish();
+        if (!recreatingForStreamSettings) {
+            finish();
+        }
     }
 
     private void setInputGrabState(boolean grab) {
@@ -2226,9 +2251,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
+        stopConnection(null);
+    }
+
+    private void stopConnection(Runnable afterStop) {
         if (connecting || connected) {
             connecting = connected = false;
             updatePipAutoEnter();
+            updateStreamOverlayVisibility();
 
             controllerHandler.stop();
 
@@ -2240,11 +2270,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // thread to keep things smooth for the UI. Inside moonlight-common,
             // we prevent another thread from starting a connection before and
             // during the process of stopping this one.
-            new Thread() {
-                public void run() {
-                    conn.stop();
+            new Thread(() -> {
+                conn.stop();
+                if (afterStop != null) {
+                    runOnUiThread(afterStop);
                 }
-            }.start();
+            }).start();
         }
     }
 
@@ -2414,6 +2445,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 connected = true;
                 connecting = false;
                 updatePipAutoEnter();
+                updateStreamOverlayVisibility();
 
                 // Hide the mouse cursor now after a short delay.
                 // Doing it before dismissing the spinner seems to be undone
@@ -2424,7 +2456,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 h.postDelayed(new Runnable() {
                     @Override
                     public void run() {
-                        setInputGrabState(true);
+                        if (connected) {
+                            setInputGrabState(true);
+                        }
                     }
                 }, 500);
 
@@ -2660,11 +2694,59 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    private void updateStreamOverlayVisibility() {
+        streamMenuButton.setVisibility(connected && !isHidingOverlays ? View.VISIBLE : View.GONE);
+        performanceOverlayView.setVisibility(connected && prefConfig.enablePerfOverlay && !isHidingOverlays ?
+                View.VISIBLE : View.GONE);
+    }
+
+    private void togglePerformanceOverlay() {
+        prefConfig.setPerfOverlayEnabled(this, !prefConfig.enablePerfOverlay);
+        if (!prefConfig.enablePerfOverlay) {
+            performanceOverlayView.setText(null);
+        }
+        updateStreamOverlayVisibility();
+    }
+
+    private void showStreamSettings() {
+        if (!connected || isHidingOverlays || streamSettingsDialog != null) {
+            return;
+        }
+
+        streamSettingsDialog = InStreamSettingsDialog.create(this, this::reconnectStream);
+        suppressPipRefCount++;
+        updatePipAutoEnter();
+        streamSettingsDialog.setOnDismissListener(dialog -> {
+            streamSettingsDialog = null;
+            suppressPipRefCount--;
+            updatePipAutoEnter();
+        });
+        streamSettingsDialog.show();
+    }
+
+    private void reconnectStream() {
+        if (!connected || isFinishing() || isDestroyed()) {
+            return;
+        }
+
+        displayedFailureDialog = true;
+        setInputGrabState(false);
+        decoderRenderer.prepareForStop();
+        spinner = SpinnerDialog.displayDialog(this, getString(R.string.conn_establishing_title),
+                getString(R.string.conn_establishing_msg), true);
+        stopConnection(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                // The new activity reads the saved preferences and resumes the same host app.
+                recreatingForStreamSettings = true;
+                recreate();
+            }
+        });
+    }
+
     @Override
     public void onPerfUpdate(final String text) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
+        runOnUiThread(() -> {
+            if (connected && prefConfig.enablePerfOverlay) {
                 performanceOverlayView.setText(text);
             }
         });

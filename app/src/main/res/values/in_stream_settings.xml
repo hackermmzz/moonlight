@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="in_stream_settings_apply">Apply</string>
+    <string name="in_stream_settings_reconnect">Applying changes briefly reconnects the stream.</string>
+    <string name="in_stream_bitrate_value">%1$.1f Mbps</string>
+</resources>

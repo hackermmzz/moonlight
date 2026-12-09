@@ -27,14 +27,14 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginLeft="10dp"
-        android:layout_marginStart="10dp"
         android:layout_marginTop="10dp"
-        android:layout_gravity="left"
+        android:layout_gravity="top|left"
         android:textAppearance="?android:attr/textAppearanceSmall"
         android:gravity="left"
         android:background="#80000000"
         android:preferKeepClear="true"
-        android:visibility="gone" />
+        android:visibility="gone"
+        tools:ignore="RtlHardcoded" />
 
     <TextView
         android:id="@+id/notificationOverlay"
@@ -48,6 +48,21 @@
         android:gravity="right"
         android:background="#80000000"
         android:preferKeepClear="true"
+        android:visibility="gone" />
+
+    <com.limelight.ui.StreamMenuButton
+        android:id="@+id/streamMenuButton"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="top|start"
+        android:background="@drawable/bg_stream_menu_button"
+        android:clickable="true"
+        android:contentDescription="@string/stream_menu_title"
+        android:elevation="4dp"
+        android:focusable="true"
+        android:padding="15dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_settings"
         android:visibility="gone" />
 
 </merge>
