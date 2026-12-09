@@ -44,6 +44,53 @@ public class StreamSettings extends Activity {
     // HACK for Android 9
     static DisplayCutout displayCutoutP;
 
+    static int getMaxSupportedResolutionWidth(Context context, Display display) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return 0;
+        }
+
+        // Allow resolutions supported by the display because decoders sometimes report
+        // incorrect capabilities. For example, some decoders report a width limit of 544.
+        int maxWidth = 0;
+        for (Display.Mode mode : display.getSupportedModes()) {
+            int width = Math.max(mode.getPhysicalWidth(), mode.getPhysicalHeight());
+            int height = Math.min(mode.getPhysicalWidth(), mode.getPhysicalHeight());
+            if (width >= 3840 || height >= 2160) {
+                maxWidth = 3840;
+            }
+            else if (width >= 2560 || height >= 1440) {
+                maxWidth = Math.max(maxWidth, 2560);
+            }
+            else if (width >= 1920 || height >= 1080) {
+                maxWidth = Math.max(maxWidth, 1920);
+            }
+        }
+
+        MediaCodecHelper.initialize(context, GlPreferences.readPreferences(context).glRenderer);
+        for (String mimeType : new String[] {"video/avc", "video/hevc"}) {
+            MediaCodecInfo decoder = MediaCodecHelper.findProbableSafeDecoder(mimeType, -1);
+            if (decoder == null) {
+                continue;
+            }
+
+            Range<Integer> widths = decoder.getCapabilitiesForType(mimeType)
+                    .getVideoCapabilities().getSupportedWidths();
+            LimeLog.info(mimeType + " supported width range: " + widths.getLower() + " - " + widths.getUpper());
+            // A decoder that doesn't report 720p support is unlikely to report its limits accurately.
+            if (widths.contains(1280)) {
+                int decoderMaxWidth = 1280;
+                if (widths.contains(3840)) {
+                    decoderMaxWidth = 3840;
+                }
+                else if (widths.contains(1920)) {
+                    decoderMaxWidth = 1920;
+                }
+                maxWidth = Math.max(maxWidth, decoderMaxWidth);
+            }
+        }
+        return maxWidth;
+    }
+
     void reloadSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             Display.Mode mode = getWindowManager().getDefaultDisplay().getMode();
@@ -356,8 +403,6 @@ public class StreamSettings extends Activity {
 
             // Hide non-supported resolution/FPS combinations
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                int maxSupportedResW = 0;
-
                 // Add a native resolution with any insets included for users that don't want content
                 // behind the notch of their display
                 boolean hasInsets = false;
@@ -390,13 +435,6 @@ public class StreamSettings extends Activity {
                     }
                 }
 
-                // Always allow resolutions that are smaller or equal to the active
-                // display resolution because decoders can report total non-sense to us.
-                // For example, a p201 device reports:
-                // AVC Decoder: OMX.amlogic.avc.decoder.awesome
-                // HEVC Decoder: OMX.amlogic.hevc.decoder.awesome
-                // AVC supported width range: 64 - 384
-                // HEVC supported width range: 64 - 544
                 for (Display.Mode candidate : display.getSupportedModes()) {
                     // Some devices report their dimensions in the portrait orientation
                     // where height > width. Normalize these to the conventional width > height
@@ -412,66 +450,10 @@ public class StreamSettings extends Activity {
                         addNativeResolutionEntries(width, height, hasInsets);
                     }
 
-                    if ((width >= 3840 || height >= 2160) && maxSupportedResW < 3840) {
-                        maxSupportedResW = 3840;
-                    }
-                    else if ((width >= 2560 || height >= 1440) && maxSupportedResW < 2560) {
-                        maxSupportedResW = 2560;
-                    }
-                    else if ((width >= 1920 || height >= 1080) && maxSupportedResW < 1920) {
-                        maxSupportedResW = 1920;
-                    }
-
-                    if (candidate.getRefreshRate() > maxSupportedFps) {
-                        maxSupportedFps = candidate.getRefreshRate();
-                    }
+                    maxSupportedFps = Math.max(maxSupportedFps, candidate.getRefreshRate());
                 }
 
-                // This must be called to do runtime initialization before calling functions that evaluate
-                // decoder lists.
-                MediaCodecHelper.initialize(getContext(), GlPreferences.readPreferences(getContext()).glRenderer);
-
-                MediaCodecInfo avcDecoder = MediaCodecHelper.findProbableSafeDecoder("video/avc", -1);
-                MediaCodecInfo hevcDecoder = MediaCodecHelper.findProbableSafeDecoder("video/hevc", -1);
-
-                if (avcDecoder != null) {
-                    Range<Integer> avcWidthRange = avcDecoder.getCapabilitiesForType("video/avc").getVideoCapabilities().getSupportedWidths();
-
-                    LimeLog.info("AVC supported width range: "+avcWidthRange.getLower()+" - "+avcWidthRange.getUpper());
-
-                    // If 720p is not reported as supported, ignore all results from this API
-                    if (avcWidthRange.contains(1280)) {
-                        if (avcWidthRange.contains(3840) && maxSupportedResW < 3840) {
-                            maxSupportedResW = 3840;
-                        }
-                        else if (avcWidthRange.contains(1920) && maxSupportedResW < 1920) {
-                            maxSupportedResW = 1920;
-                        }
-                        else if (maxSupportedResW < 1280) {
-                            maxSupportedResW = 1280;
-                        }
-                    }
-                }
-
-                if (hevcDecoder != null) {
-                    Range<Integer> hevcWidthRange = hevcDecoder.getCapabilitiesForType("video/hevc").getVideoCapabilities().getSupportedWidths();
-
-                    LimeLog.info("HEVC supported width range: "+hevcWidthRange.getLower()+" - "+hevcWidthRange.getUpper());
-
-                    // If 720p is not reported as supported, ignore all results from this API
-                    if (hevcWidthRange.contains(1280)) {
-                        if (hevcWidthRange.contains(3840) && maxSupportedResW < 3840) {
-                            maxSupportedResW = 3840;
-                        }
-                        else if (hevcWidthRange.contains(1920) && maxSupportedResW < 1920) {
-                            maxSupportedResW = 1920;
-                        }
-                        else if (maxSupportedResW < 1280) {
-                            maxSupportedResW = 1280;
-                        }
-                    }
-                }
-
+                int maxSupportedResW = getMaxSupportedResolutionWidth(getContext(), display);
                 LimeLog.info("Maximum resolution slot: "+maxSupportedResW);
 
                 if (maxSupportedResW != 0) {

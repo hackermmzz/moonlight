@@ -1,0 +1,48 @@
+name: Build Moonlight Android
+
+on:
+  push:
+    branches: [main, 'codex/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source and submodules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      # The Ubuntu 24.04 runner includes the SDK and NDK versions used by app/build.gradle.
+      - name: Build release APKs
+        run: bash ./gradlew --no-daemon :app:assembleNonRootRelease :app:assembleRootRelease
+
+      - name: Upload non-root APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: moonlight-non-root-release
+          path: app/build/outputs/apk/nonRoot/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload root APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: moonlight-root-release
+          path: app/build/outputs/apk/root/release/*.apk
+          if-no-files-found: error
